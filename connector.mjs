@@ -9984,6 +9984,34 @@ function createReplyFeed(signal) {
   };
 }
 
+// integrations/heming-agent/replyFailure.mjs
+var feedback = /* @__PURE__ */ new Map([
+  ["AGENT_MODEL_ERROR", { category: "HM-MODEL", text: "\u6A21\u578B\u670D\u52A1\u5F02\u5E38\uFF0C\u672A\u80FD\u5B8C\u6210\u56DE\u590D\u3002\u8BF7\u7A0D\u540E\u518D\u8BD5\u3002" }],
+  ["AGENT_TASK_TIMEOUT", { category: "HM-TIMEOUT", text: "\u4EFB\u52A1\u5904\u7406\u8D85\u65F6\uFF0C\u672A\u6536\u5230\u5B8C\u6574\u7ED3\u679C\u3002\u8BF7\u5148\u786E\u8BA4\u4EFB\u52A1\u8FDB\u5EA6\uFF0C\u907F\u514D\u91CD\u590D\u6267\u884C\u3002" }],
+  ["AGENT_FILE_GENERATION_FAILED", { category: "HM-FILE", text: "\u6587\u4EF6\u672A\u80FD\u6B63\u5E38\u751F\u6210\uFF0C\u672A\u627E\u5230\u53EF\u7528\u7684\u8F93\u51FA\u6587\u4EF6\u3002" }],
+  ["AGENT_FILE_DELIVERY_FAILED", { category: "HM-UPLOAD", text: "\u9644\u4EF6\u56DE\u4F20\u672A\u786E\u8BA4\u6210\u529F\uFF0C\u8BF7\u5148\u68C0\u67E5\u662F\u5426\u5DF2\u6536\u5230\u9644\u4EF6\u3002" }],
+  ["AGENT_EMPTY_REPLY", { category: "HM-EMPTY", text: "\u672C\u6B21\u6536\u5230\u7A7A\u56DE\u590D\uFF0C\u6CA1\u6709\u53EF\u5C55\u793A\u7684\u6587\u5B57\u6216\u9644\u4EF6\u3002" }],
+  ["AGENT_PROVIDER_FAILED", { category: "HM-UNKNOWN", text: "\u672C\u6B21\u56DE\u590D\u672A\u5B8C\u6210\uFF0C\u672A\u80FD\u786E\u5B9A\u5177\u4F53\u539F\u56E0\u3002" }]
+]);
+function bridgeFailureCode(code) {
+  if (code === APPROVAL_DELIVERY_FAILURE.code || code === "AGENT_QUESTION_DELIVERY_FAILED") return code;
+  return feedback.has(code) ? code : "AGENT_PROVIDER_FAILED";
+}
+function replyFailure(code, { filesPrepared, timedOut, hermesFeedback }) {
+  if (code === APPROVAL_DELIVERY_FAILURE.code) return { text: APPROVAL_DELIVERY_FAILURE.text };
+  if (code === "AGENT_QUESTION_DELIVERY_FAILED") return { text: "\u8FFD\u95EE\u672A\u80FD\u9001\u8FBE\uFF0C\u672C\u6B21\u4EFB\u52A1\u672A\u5B8C\u6210\u3002" };
+  if (code === "AGENT_EPHEMERAL_UNSUPPORTED") return { text: "\u667A\u80FD\u4F53\u4E0D\u5904\u7406\u6084\u6084\u8BDD\uFF0C\u8BF7\u5728\u666E\u901A\u804A\u5929\u4E2D\u53D1\u9001\u3002" };
+  if (code === "AGENT_MEDIA_UNSUPPORTED") return { text: "\u5F53\u524D\u667A\u80FD\u4F53\u8FDE\u63A5\u6682\u4E0D\u652F\u6301\u8FD9\u7C7B\u9644\u4EF6\uFF0C\u8BF7\u66F4\u65B0\u63D2\u4EF6\u540E\u91CD\u8BD5\u3002" };
+  if (!filesPrepared || /^(?:AGENT_ATTACHMENT_|ATTACHMENT_|INVALID_ATTACHMENT)/.test(code)) {
+    return { text: "\u9644\u4EF6\u672A\u80FD\u5B8C\u6574\u8BFB\u53D6\uFF0C\u8BF7\u68C0\u67E5\u6587\u4EF6\u662F\u5426\u8FC7\u671F\u3001\u5927\u5C0F\u662F\u5426\u8D85\u8FC7\u5355\u6B21100MB\uFF0C\u6216\u66F4\u65B0\u914D\u5957\u670D\u52A1\u540E\u91CD\u65B0\u53D1\u9001\u3002" };
+  }
+  if (!hermesFeedback) return { text: "\u672C\u6B21\u56DE\u590D\u672A\u5B8C\u6210\uFF0C\u8BF7\u91CD\u65B0\u53D1\u9001\u3002" };
+  const failure = timedOut ? "AGENT_TASK_TIMEOUT" : bridgeFailureCode(code);
+  const { category, text: text4 } = feedback.get(failure);
+  const diagnostic = category + "-" + crypto.randomUUID().slice(0, 8).toUpperCase();
+  return { text: text4 + "\n\u8BCA\u65AD\u7801\uFF1A" + diagnostic, diagnostic };
+}
+
 // integrations/heming-agent/abortable.mjs
 function abortable(value, signal) {
   if (!signal) return Promise.resolve(value);
@@ -10564,8 +10592,8 @@ var inside = (path, root) => path === root || path.startsWith(root + sep);
 var binaryType = "application/octet-stream";
 function finalVideoMime(fileName, bytes) {
   const suffix = extname(fileName).toLowerCase();
-  if (suffix === ".mp4" && bytes.length >= 16 && bytes.toString("ascii", 4, 8) === "ftyp" && bytes.readUInt32BE(0) >= 16 && bytes.readUInt32BE(0) <= bytes.length && /^(isom|iso[2-9]|mp4[12]|avc1|dash|M4V )$/.test(bytes.toString("ascii", 8, 12))) return "video/mp4";
-  if (suffix === ".webm" && bytes.length >= 12 && bytes.readUInt32BE(0) === 440786851 && bytes.subarray(4, 64).includes(Buffer.from([66, 130, 132, 119, 101, 98, 109]))) return "video/webm";
+  if ((!suffix || suffix === ".mp4") && bytes.length >= 16 && bytes.toString("ascii", 4, 8) === "ftyp" && bytes.readUInt32BE(0) >= 16 && bytes.readUInt32BE(0) <= bytes.length && /^(isom|iso[2-9]|mp4[12]|avc1|dash|M4V )$/.test(bytes.toString("ascii", 8, 12))) return "video/mp4";
+  if ((!suffix || suffix === ".webm") && bytes.length >= 12 && bytes.readUInt32BE(0) === 440786851 && bytes.subarray(4, 64).includes(Buffer.from([66, 130, 132, 119, 101, 98, 109]))) return "video/webm";
   return binaryType;
 }
 async function readArtifact(path, protectedPaths) {
@@ -10599,10 +10627,31 @@ async function readArtifact(path, protectedPaths) {
     await handle.close();
   }
 }
-function displayName(value, path) {
-  const name = basename(String(value || basename(path)).replaceAll("\\", "/")).replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, "").trim();
-  if (!name || name === "." || name === ".." || name.length > 200) fail3("AGENT_FILE_NAME_INVALID");
-  return name;
+var safeName = (value) => basename(String(value || "").replaceAll("\\", "/")).replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069<>:"|?*]/g, "").trim().replace(/[. ]+$/, "");
+var storageName = /^(?:quru[-_]?[a-f0-9]{12,64}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})(?:\.[a-z0-9]{1,12})?$/i;
+function imageMime(bytes) {
+  if (bytes.length >= 24 && bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return "image/png";
+  if (bytes.length >= 4 && bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255) return "image/jpeg";
+  if (bytes.length >= 12 && /^GIF8[79]a$/.test(bytes.toString("ascii", 0, 6))) return "image/gif";
+  if (bytes.length >= 16 && bytes.toString("ascii", 0, 4) === "RIFF" && bytes.toString("ascii", 8, 12) === "WEBP") return "image/webp";
+  return binaryType;
+}
+function deliveredFile(input, bytes) {
+  const explicit = safeName(input.fileName);
+  const diskName = safeName(input.filePath);
+  const trusted = explicit || (storageName.test(diskName) ? "" : diskName);
+  const mimeType = input.mediaKind === "video" ? finalVideoMime(explicit || diskName, bytes) : input.mediaKind === "image" ? imageMime(bytes) : bytes.toString("ascii", 0, 5) === "%PDF-" ? "application/pdf" : binaryType;
+  const extension = {
+    "application/pdf": ".pdf",
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/gif": ".gif",
+    "image/webp": ".webp",
+    "video/mp4": ".mp4",
+    "video/webm": ".webm"
+  }[mimeType];
+  const fileName = (trusted.slice(0, 160) || "\u673A\u5668\u4EBA\u9644\u4EF6") + (!extname(trusted) && extension ? extension : "");
+  return { fileName, mimeType };
 }
 function createFileDelivery({ channel, transport, state, persist, protectedPaths = [] }) {
   state.fileDeliveries ||= {};
@@ -10620,7 +10669,7 @@ function createFileDelivery({ channel, transport, state, persist, protectedPaths
       if (entry.sourceDigest && entry.sourceDigest !== artifact.digest) fail3("AGENT_FILE_CHANGED");
       entry.sourceDigest = artifact.digest;
       persist();
-      const type = entry.mediaKind === "video" ? finalVideoMime(entry.fileName, artifact.bytes) : binaryType;
+      const type = entry.mimeType || (entry.mediaKind === "video" ? finalVideoMime(entry.fileName, artifact.bytes) : binaryType);
       const file = new File([artifact.bytes], entry.fileName, { type });
       artifact.bytes.fill(0);
       const stored = await uploadEncryptedAttachmentMultipart({
@@ -10646,7 +10695,7 @@ function createFileDelivery({ channel, transport, state, persist, protectedPaths
     });
     entry.event ||= createChatEvent("message.create", {
       messageId: entry.messageId,
-      contentType: entry.attachment.mimeType.startsWith("video/") ? "video" : "file",
+      contentType: entry.attachment.mimeType.startsWith("video/") ? "video" : entry.attachment.mimeType.startsWith("image/") ? "image" : "file",
       text: entry.caption,
       attachments: [entry.attachment],
       ...entry.requestId ? { agentReply: {
@@ -10675,7 +10724,7 @@ function createFileDelivery({ channel, transport, state, persist, protectedPaths
       if (typeof input.deliveryId !== "string" || !/^[a-zA-Z0-9_-]{16,128}$/.test(input.deliveryId)) fail3("AGENT_FILE_DELIVERY_ID_INVALID");
       if (input.requestId && state.job?.requestMessageId !== input.requestId) fail3("AGENT_TASK_CLOSED");
       if (input.artifact !== void 0 && (input.artifact !== "process" || !input.requestId)) fail3("INVALID_AGENT_ARTIFACT");
-      if (input.mediaKind !== void 0 && (input.mediaKind !== "video" || input.artifact)) fail3("INVALID_AGENT_MEDIA_KIND");
+      if (input.mediaKind !== void 0 && (!["image", "video"].includes(input.mediaKind) || input.artifact)) fail3("INVALID_AGENT_MEDIA_KIND");
       const identity = [input.filePath, input.fileName || "", input.caption || "", input.requestId || ""];
       if (input.artifact) identity.push(input.artifact);
       if (input.mediaKind) identity.push(input.mediaKind);
@@ -10689,7 +10738,7 @@ function createFileDelivery({ channel, transport, state, persist, protectedPaths
         entry = {
           inputDigest,
           path: input.filePath,
-          fileName: displayName(input.fileName, input.filePath),
+          ...deliveredFile(input, artifact.bytes),
           sourceDigest: artifact.digest,
           messageId: crypto.randomUUID(),
           requestId: input.requestId || "",
@@ -10873,7 +10922,7 @@ var fail4 = () => {
 };
 var CACHE_BYTES = 512 * 1024 * 1024;
 var CACHE_TTL = 24 * 60 * 60 * 1e3;
-var safeName = (value) => basename2(String(value || "\u9644\u4EF6").replaceAll("\\", "/")).replace(/[\p{Cc}\p{Cf}]/gu, "").slice(0, 200) || "\u9644\u4EF6";
+var safeName2 = (value) => basename2(String(value || "\u9644\u4EF6").replaceAll("\\", "/")).replace(/[\p{Cc}\p{Cf}]/gu, "").slice(0, 200) || "\u9644\u4EF6";
 function validate(attachment) {
   if (!/^[a-zA-Z0-9_-]{1,128}$/.test(attachment?.id || "") || !Number.isInteger(attachment.plainBytes) || attachment.plainBytes < 1 || attachment.plainBytes > MAX_ATTACHMENT_BYTES || !Number.isInteger(attachment.cipherBytes) || !/^[a-f0-9]{64}$/i.test(attachment.digest || "") || typeof attachment.key !== "string" || Buffer.from(attachment.key, "base64").length !== 32) fail4();
   if (attachment.version === 1) {
@@ -11037,7 +11086,7 @@ function createInboundFiles({ directory, transport, channel, state, persist, now
       row.usedAt = now();
       persist();
       await receipt(row, signal);
-      result.push({ path, fileName: safeName(attachment.fileName), mimeType: String(attachment.mimeType || "application/octet-stream").slice(0, 150), plainBytes: row.size });
+      result.push({ path, fileName: safeName2(attachment.fileName), mimeType: String(attachment.mimeType || "application/octet-stream").slice(0, 150), plainBytes: row.size });
     }
     return result;
   }
@@ -11062,6 +11111,7 @@ function createAgentConnector({
   taskTimeoutMs = 6e5,
   taskInteractions = false,
   streamReplies = false,
+  hermesFeedback = false,
   protectedPaths = [],
   invitationRoot,
   receivedDirectory
@@ -11164,10 +11214,11 @@ function createAgentConnector({
       if (text4.length > 131072) throw Error("AGENT_REPLY_LIMIT");
       delivery.prepare(job2, text4, "completed");
     } catch (error) {
-      const stopped = error.message === "AGENT_TASK_STOPPED" || taskSignal.aborted && taskSignal.reason?.message === "AGENT_TASK_STOPPED";
-      const explanation = stopped ? "\u5DF2\u505C\u6B62\u7EE7\u7EED\u5904\u7406\uFF0C\u5DF2\u7ECF\u6267\u884C\u7684\u64CD\u4F5C\u4E0D\u4F1A\u64A4\u9500\u3002" : error.message === APPROVAL_DELIVERY_FAILURE.code ? APPROVAL_DELIVERY_FAILURE.text : error.message === "AGENT_QUESTION_DELIVERY_FAILED" ? "\u8FFD\u95EE\u672A\u80FD\u9001\u8FBE\uFF0C\u672C\u6B21\u4EFB\u52A1\u672A\u5B8C\u6210\u3002" : error.message === "AGENT_EPHEMERAL_UNSUPPORTED" ? "\u667A\u80FD\u4F53\u4E0D\u5904\u7406\u6084\u6084\u8BDD\uFF0C\u8BF7\u5728\u666E\u901A\u804A\u5929\u4E2D\u53D1\u9001\u3002" : error.message === "AGENT_MEDIA_UNSUPPORTED" ? "\u5F53\u524D\u667A\u80FD\u4F53\u8FDE\u63A5\u6682\u4E0D\u652F\u6301\u8FD9\u7C7B\u9644\u4EF6\uFF0C\u8BF7\u66F4\u65B0\u63D2\u4EF6\u540E\u91CD\u8BD5\u3002" : !filesPrepared || error.message.startsWith("AGENT_ATTACHMENT_") || error.message.startsWith("ATTACHMENT_") || error.message.startsWith("INVALID_ATTACHMENT") ? "\u9644\u4EF6\u672A\u80FD\u5B8C\u6574\u8BFB\u53D6\uFF0C\u8BF7\u68C0\u67E5\u6587\u4EF6\u662F\u5426\u8FC7\u671F\u3001\u5927\u5C0F\u662F\u5426\u8D85\u8FC7\u5355\u6B21100MB\uFF0C\u6216\u66F4\u65B0\u914D\u5957\u670D\u52A1\u540E\u91CD\u65B0\u53D1\u9001\u3002" : "\u672C\u6B21\u56DE\u590D\u672A\u5B8C\u6210\uFF0C\u8BF7\u91CD\u65B0\u53D1\u9001\u3002";
-      delivery.prepare(job2, explanation, stopped ? "stopped" : "failed");
-      onStatus("task-failed");
+      const code = typeof error?.message === "string" ? error.message : "";
+      const stopped = code === "AGENT_TASK_STOPPED" || taskSignal.aborted && taskSignal.reason?.message === "AGENT_TASK_STOPPED";
+      const failure = stopped ? { text: "\u5DF2\u505C\u6B62\u7EE7\u7EED\u5904\u7406\uFF0C\u5DF2\u7ECF\u6267\u884C\u7684\u64CD\u4F5C\u4E0D\u4F1A\u64A4\u9500\u3002" } : replyFailure(code, { filesPrepared, timedOut: deadline.aborted && taskSignal.reason === deadline.reason, hermesFeedback });
+      delivery.prepare(job2, failure.text, stopped ? "stopped" : "failed");
+      onStatus("task-failed", failure.diagnostic);
     }
     await delivery.finish(job2);
     for (const [id2, action] of pendingCommands) if (action.requestMessageId === job2.requestMessageId) pendingCommands.delete(id2);
@@ -11464,7 +11515,7 @@ function createStdioBridge({ input = process.stdin, emit: emit2 = (value) => pro
         if (event.type === "snapshot" && typeof event.text === "string") active.feed.snapshot(event.text);
         else if (event.type === "approval-delivery-failed") active.feed.approvalDeliveryFailed();
         else if (event.type === "complete") active.feed.complete();
-        else if (event.type === "failed") active.feed.fail(Error([APPROVAL_DELIVERY_FAILURE.code, "AGENT_QUESTION_DELIVERY_FAILED"].includes(event.code) ? event.code : "AGENT_PROVIDER_FAILED"));
+        else if (event.type === "failed") active.feed.fail(Error(bridgeFailureCode(event.code)));
         else if (event.type === "stopped") active.feed.fail(Error("AGENT_TASK_STOPPED"));
       }
     } catch {
@@ -11573,12 +11624,13 @@ try {
         protectedPaths,
         ...option("--provider") === "Hermes" && option("--received-root") ? { receivedDirectory: resolve4(option("--received-root")) } : {},
         streamReplies: option("--provider") === "Hermes",
+        hermesFeedback: option("--provider") === "Hermes",
         ...option("--provider") === "Hermes" && option("--protected-root") ? { invitationRoot: resolve4(option("--protected-root")) } : {},
         ...option("--provider") === "Hermes" ? { onSlash: bridge.onSlash, onCommandCatalog: bridge.onCommandCatalog } : {},
         onMessage: bridge.onMessage,
         onAction: bridge.onAction,
         onTaskRequest: bridge.onTaskRequest,
-        onStatus: (status) => emit({ type: "status", status })
+        onStatus: (status, diagnostic) => emit({ type: "status", status, diagnostic })
       });
       bridge.attach(connector);
       emit({ type: "ready", ownerIdentityId: state.session.ownerIdentityId, conversationId: state.session.conversationId });

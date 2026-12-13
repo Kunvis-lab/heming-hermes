@@ -2,10 +2,13 @@
 import asyncio
 import dataclasses
 import json
+import logging
 import os
 import re
 import shutil
+import sys
 import uuid
+from contextvars import ContextVar
 from pathlib import Path
 
 from gateway.config import Platform
@@ -18,6 +21,7 @@ from .setup import environment_defaults, interactive_setup, is_configured
 from .approval import ApprovalAlreadyPending, ApprovalCards, ApprovalDeliveryClosed
 from .work import WorkCards
 from .managed_tasks import ManagedTasks
+from .member_runtime import settled_failure_code
 from .task_commands import deliver_side_reply, permitted_commands, side_reply
 from .slash import authorized_command, forward_running_command, forward_slash_confirmation, publish_catalog, send_slash_reply, slash_reply
 
@@ -55,18 +59,54 @@ async def deliver_file_media(adapter, event, media_files, local_files, *, metada
                              force_document_attachments=False, **_options):
     # Use the same protected file transfer. Only explicit final video can get a preview.
     paths = dict.fromkeys([path for path, _ in media_files] + list(local_files))
+    request_id = None if (metadata or {}).get("job_id") else getattr(event, "message_id", None)
     for path in paths:
-        send = adapter.send_video if (not force_document_attachments and
-            Path(path).suffix.lower() in {".mp4", ".webm"}) else adapter.send_document
-        result = await send(event.source.chat_id, path, metadata=metadata)
+        suffix = Path(path).suffix.lower()
+        send = adapter.send_document
+        if not force_document_attachments:
+            if suffix in {".mp4", ".webm"}:
+                send = adapter.send_video
+            elif suffix in {".png", ".jpg", ".jpeg", ".gif", ".webp"}:
+                send = adapter.send_image_file
+        result = await send(event.source.chat_id, path, reply_to=request_id, metadata=metadata)
         record_delivery(result)
-        if not result.success:
+        if not result.success and not request_id:
             await adapter._notify_media_delivery_failure(event.source.chat_id, path, metadata=metadata)
+
+
+_extracting_event = ContextVar("heming_extracting_event", default=None)
 
 
 class HemingReplyPresentation:
     # Use Hermes' typed presentation hooks, never a language/keyword blacklist.
     SUPPORTS_NATIVE_STREAMING = True
+
+    async def _extract_response_content(self, response, event, session_key, **options):
+        token = _extracting_event.set(event)
+        try:
+            return await super()._extract_response_content(response, event, session_key, **options)
+        finally:
+            _extracting_event.reset(token)
+
+    def filter_media_delivery_paths(self, media_files, session_key="", dropped=None):
+        # Preserve Hermes' native filter and its sandbox path translation. A
+        # rejected MEDIA directive otherwise disappears before send_document.
+        event = _extracting_event.get()
+        if event is None and dropped is None:
+            return super().filter_media_delivery_paths(media_files, session_key=session_key)
+        rejected = [] if dropped is None else dropped
+        start = len(rejected)
+        allowed = super().filter_media_delivery_paths(media_files, session_key=session_key, dropped=rejected)
+        if event is not None and len(rejected) > start:
+            missing = any(item.get("reason") == "not found on this host" for item in rejected[start:])
+            event._heming_media_failure = "AGENT_FILE_GENERATION_FAILED" if missing else "AGENT_FILE_DELIVERY_FAILED"
+        return allowed
+
+    async def _notify_turn_error(self, event, e):
+        # Hermes may call this after on_processing_complete. Never send a
+        # second, unbound warning for a turn already settled in the connector.
+        if not getattr(event, "_heming_failure_reported", False):
+            return await super()._notify_turn_error(event, e)
 
     def supports_native_streaming(self, chat_type=None, metadata=None):
         return chat_type in (None, "", "dm", "private")
@@ -93,7 +133,8 @@ class HemingReplyPresentation:
                                         **{**kwargs, "media_kind": "video"})
 
     async def send_image_file(self, chat_id, image_path, caption=None, reply_to=None, metadata=None, **kwargs):
-        return await self.send_document(chat_id, image_path, caption=caption, reply_to=reply_to, metadata=metadata, **kwargs)
+        return await self.send_document(chat_id, image_path, caption=caption, reply_to=reply_to, metadata=metadata,
+                                        **{**kwargs, "media_kind": "image"})
 
     async def send_voice(self, chat_id, audio_path, caption=None, reply_to=None, metadata=None, **kwargs):
         return await self.send_document(chat_id, audio_path, caption=caption, reply_to=reply_to, metadata=metadata, **kwargs)
@@ -199,6 +240,10 @@ class HemingAdapter(HemingReplyPresentation, BasePlatformAdapter):
                         if not code or not pairing.approve_code("heming", code):
                             raise RuntimeError("HEMING_OWNER_APPROVAL_FAILED")
                     self._mark_connected()
+                elif event["type"] == "status" and event.get("status") == "task-failed":
+                    code = event.get("diagnostic")
+                    if isinstance(code, str) and re.fullmatch(r"HM-(MODEL|TIMEOUT|FILE|UPLOAD|EMPTY|UNKNOWN)-[0-9A-F]{8}", code):
+                        logging.getLogger(__name__).warning("Heming reply failed: %s", code)
                 elif event["type"] == "message":
                     if not self._session or event["conversationId"] != self._session["conversationId"] or str(event["senderIdentityId"]) != str(self._session["ownerIdentityId"]):
                         raise RuntimeError("HEMING_OWNER_MISMATCH")
@@ -448,31 +493,49 @@ class HemingAdapter(HemingReplyPresentation, BasePlatformAdapter):
         process = bool((metadata or {}).get("_interim_send"))
         if process:
             return SendResult(success=False, error="HEMING_FILE_FINAL_ONLY")
+        request = None if (metadata or {}).get("job_id") else self._request
+        request_id = request["requestId"] if request else ""
+        media_kind = kwargs.get("media_kind")
+        display_name = file_name or kwargs.get("filename")
+        output = (str(file_path), str(display_name or ""), str(media_kind or ""))
+
+        def failed(code="HEMING_FILE_DELIVERY_FAILED"):
+            if request is not None and request is self._request:
+                request.setdefault("failedOutputs", {})[output] = code
+            return SendResult(success=False, error=code)
+
         receipt = None
         try:
             path = Path(file_path).expanduser().absolute()
-            request_id = "" if (metadata or {}).get("job_id") else (self._request or {}).get("requestId", "")
-            video = kwargs.get("media_kind") == "video"
+            try:
+                info = path.stat()
+            except (FileNotFoundError, NotADirectoryError):
+                return failed("HEMING_FILE_GENERATION_FAILED")
+            if not info.st_size:
+                return failed("HEMING_FILE_GENERATION_FAILED")
             key = (str(chat_id), request_id, str((metadata or {}).get("job_id", "")),
-                   str(path), str(file_name or ""), str(caption or ""), process, path.stat().st_mtime_ns)
-            if video:
-                key += ("video",)
+                   str(path), str(display_name or ""), str(caption or ""), process, info.st_mtime_ns)
+            if media_kind in ("image", "video"):
+                key += (media_kind,)
             if key not in self._file_deliveries and len(self._file_deliveries) >= 128:
                 completed = next((old for old, value in self._file_deliveries.items() if value["settled"]), None)
                 if completed is None:
-                    return SendResult(success=False, error="HEMING_FILE_QUEUE_FULL")
+                    return failed("HEMING_FILE_QUEUE_FULL")
                 del self._file_deliveries[completed]
             receipt = self._file_deliveries.setdefault(key, {"id": str(uuid.uuid4()), "settled": False})
             receipt["settled"] = False
             delivery_id = receipt["id"]
             result = await self._bridge_send({"type": "send-file", "conversationId": str(chat_id),
-                "filePath": str(path), "fileName": file_name or kwargs.get("filename"),
+                "filePath": str(path), "fileName": display_name,
                 "caption": caption or "", "requestId": request_id, "deliveryId": delivery_id,
-                **({"mediaKind": "video"} if video else {})}, timeout=300)
+                **({"mediaKind": media_kind} if media_kind in ("image", "video") else {})}, timeout=300)
+            if request is not None and request is self._request:
+                request.get("failedOutputs", {}).pop(output, None)
+                request.setdefault("sentOutputs", set()).add(delivery_id)
             return SendResult(success=True, message_id=result.get("messageId"))
         except (OSError, RuntimeError, ValueError, TypeError, asyncio.TimeoutError):
             # Never echo an internal absolute path, file contents or provider exception.
-            return SendResult(success=False, error="HEMING_FILE_DELIVERY_FAILED")
+            return failed()
         finally:
             if receipt is not None:
                 receipt["settled"] = True
@@ -504,22 +567,46 @@ class HemingAdapter(HemingReplyPresentation, BasePlatformAdapter):
                 await self._approvals.close_request(request["requestId"])
                 if self._request is not request:
                     return
+                stopped = outcome.value == "cancelled" or any(getattr(message, "_interrupt_accepted", False)
+                                                               for message in request.get("nativeInterrupts", []))
+                code = None
                 if request.get("approvalDeliveryFailed"):
-                    await self._write({"type": "failed", "requestId": request["requestId"],
-                        "code": "AGENT_APPROVAL_DELIVERY_FAILED"})
+                    code = "AGENT_APPROVAL_DELIVERY_FAILED"
                 elif request.get("questionDeliveryFailed"):
-                    await self._write({"type": "failed", "requestId": request["requestId"],
-                        "code": "AGENT_QUESTION_DELIVERY_FAILED"})
+                    code = "AGENT_QUESTION_DELIVERY_FAILED"
+                elif not stopped:
+                    code = await self._reply_failure(event, request, outcome)
+                if self._request is not request:
+                    return
+                if code:
+                    await self._write({"type": "failed", "requestId": request["requestId"], "code": code})
+                    event._heming_failure_reported = True
+                elif stopped:
+                    await self._write({"type": "stopped", "requestId": request["requestId"]})
                 else:
-                    stopped = outcome.value == "cancelled" or any(getattr(message, "_interrupt_accepted", False)
-                                                                    for message in request.get("nativeInterrupts", []))
-                    if outcome.value == "success" and not stopped:
-                        await self._snapshot()
-                    await self._write({"type": "stopped" if stopped else "complete" if outcome.value == "success" else "failed",
-                        "requestId": request["requestId"]})
+                    await self._snapshot()
+                    await self._write({"type": "complete", "requestId": request["requestId"]})
             finally:
                 if self._request is request:
                     self._clear_request()
+
+    async def _reply_failure(self, event, request, outcome):
+        if getattr(event, "_heming_media_failure", None):
+            return event._heming_media_failure
+        if request.get("failedOutputs"):
+            if "HEMING_FILE_GENERATION_FAILED" in request["failedOutputs"].values():
+                return "AGENT_FILE_GENERATION_FAILED"
+            return "AGENT_FILE_DELIVERY_FAILED"
+        code = await settled_failure_code(self, event)
+        if code or outcome.value == "success":
+            return code
+        # 0.23.2 also invokes the hook directly inside its exception handler.
+        cause = sys.exc_info()[1]
+        if isinstance(cause, (TimeoutError, asyncio.TimeoutError)):
+            return "AGENT_TASK_TIMEOUT"
+        if type(cause).__module__.partition(".")[0] in ("openai", "anthropic"):
+            return "AGENT_MODEL_ERROR"
+        return "AGENT_PROVIDER_FAILED"
 
     async def on_processing_start(self, event):
         if event.message_id in self._native_slash_ids and not event.get_command():
