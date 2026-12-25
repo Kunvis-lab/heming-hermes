@@ -4,11 +4,58 @@ import json
 import re
 
 
+_RATE_LIMIT_FAILURES = frozenset({"rate_limit", "upstream_rate_limit", "overloaded"})
 _MODEL_FAILURES = frozenset({
-    "auth", "auth_permanent", "billing", "billing_unverified", "rate_limit", "upstream_rate_limit",
-    "overloaded", "server_error", "model_not_found", "invalid_response", "incomplete_response",
+    "auth", "auth_permanent", "billing", "billing_unverified",
+    "server_error", "model_not_found", "invalid_response", "incomplete_response",
     "context_overflow", "launch_credentials_unavailable",
+    "upstream_blocked", "payload_too_large", "ssl_cert_verification",
+    "content_policy_blocked", "data_policy_denied", "guardrail_blocked",
+    "model_entitlement",
 })
+
+
+# Hermes 0.23.2 collapses connection failures and slow reads into "timeout".
+# Use only the bound, failed admission's transport summary, never reply prose.
+_CONNECTION = re.compile(
+    r"hermes can't reach the model provider|connection to the provider timed out before it was established|"
+    r"\b(?:connection (?:error|refused|reset|aborted|failed)|connecttimeout|connecterror|econnrefused|"
+    r"econnreset|eai_again|enotfound|getaddrinfo failed|name or service not known|"
+    r"temporary failure in name resolution|network is unreachable|no route to host|"
+    r"server disconnected|upstream connect error|all connection attempts failed)\b", re.I)
+_RESPONSE_TIMEOUT = re.compile(
+    r"\b(?:request timed out|read timed out|readtimeout|read timeout|upstream timed out|"
+    r"operation timed out|turn timed out|stream timed out|timed out waiting for|"
+    r"deadline exceeded|deadline_exceeded|"
+    r"provider stream stalled|non-streaming api call timed out|"
+    r"stale non-streaming call killed|codex stream killed|"
+    r"http 408|api timeout|apitimeouterror)\b", re.I)
+
+
+def exception_failure_code(error):
+    # SDK wrappers can report a read timeout when the underlying socket never connected.
+    if isinstance(error, (TimeoutError, asyncio.TimeoutError)):
+        return "AGENT_HERMES_TIMEOUT"
+    if type(error).__module__.partition(".")[0] not in ("openai", "anthropic") and type(error).__name__ not in (
+            "APIConnectionError", "APITimeoutError", "RateLimitError"):
+        return "AGENT_PROVIDER_FAILED"  # e.g. a tool's failed network request
+    if type(error).__name__ == "RateLimitError":
+        return "AGENT_MODEL_RATE_LIMITED"
+    current, read_timeout = error, False
+    for _ in range(6):
+        if current is None:
+            break
+        name = type(current).__name__
+        if name in ("ConnectTimeout", "ConnectTimeoutError", "ConnectError", "gaierror") or isinstance(current, ConnectionError):
+            return "AGENT_MODEL_CONNECTION_FAILED"
+        if name in ("ReadTimeout", "ReadTimeoutError", "APITimeoutError"):
+            read_timeout = True
+        current = current.__cause__
+    if read_timeout:
+        return "AGENT_MODEL_RESPONSE_TIMEOUT"
+    if type(error).__name__ == "APIConnectionError":
+        return "AGENT_MODEL_CONNECTION_FAILED"
+    return "AGENT_MODEL_ERROR"
 
 
 def _failure_code(result):
@@ -16,7 +63,16 @@ def _failure_code(result):
     if reason == "empty_response":
         return "AGENT_EMPTY_REPLY"
     if reason == "timeout":
+        error = result.get("error")
+        if isinstance(error, str):
+            summary = error[:1024]
+            if _CONNECTION.search(summary):
+                return "AGENT_MODEL_CONNECTION_FAILED"
+            if _RESPONSE_TIMEOUT.search(summary):
+                return "AGENT_MODEL_RESPONSE_TIMEOUT"
         return "AGENT_TASK_TIMEOUT"
+    if isinstance(reason, str) and reason in _RATE_LIMIT_FAILURES:
+        return "AGENT_MODEL_RATE_LIMITED"
     if isinstance(reason, str) and reason in _MODEL_FAILURES:
         return "AGENT_MODEL_ERROR"
     # 0.23.2's inactivity watchdog does not stamp failure_reason. Match both
@@ -27,7 +83,7 @@ def _failure_code(result):
         header = t("gateway.progress.timeout_header", minutes="MINUTES")
         if ("MINUTES" in header and detail.endswith("\n" + t("gateway.progress.timeout_hint"))
                 and re.fullmatch(re.escape(header).replace("MINUTES", r"[0-9]+"), first)):
-            return "AGENT_TASK_TIMEOUT"
+            return "AGENT_HERMES_TIMEOUT"
     return "AGENT_PROVIDER_FAILED"
 
 

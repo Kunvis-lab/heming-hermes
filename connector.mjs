@@ -9987,7 +9987,12 @@ function createReplyFeed(signal) {
 // integrations/heming-agent/replyFailure.mjs
 var feedback = /* @__PURE__ */ new Map([
   ["AGENT_MODEL_ERROR", { category: "HM-MODEL", text: "\u6A21\u578B\u670D\u52A1\u5F02\u5E38\uFF0C\u672A\u80FD\u5B8C\u6210\u56DE\u590D\u3002\u8BF7\u7A0D\u540E\u518D\u8BD5\u3002" }],
-  ["AGENT_TASK_TIMEOUT", { category: "HM-TIMEOUT", text: "\u4EFB\u52A1\u5904\u7406\u8D85\u65F6\uFF0C\u672A\u6536\u5230\u5B8C\u6574\u7ED3\u679C\u3002\u8BF7\u5148\u786E\u8BA4\u4EFB\u52A1\u8FDB\u5EA6\uFF0C\u907F\u514D\u91CD\u590D\u6267\u884C\u3002" }],
+  ["AGENT_MODEL_RATE_LIMITED", { category: "HM-RATELIMIT", text: "\u6A21\u578B\u670D\u52A1\u9650\u6D41\u6216\u7E41\u5FD9\uFF0C\u672A\u80FD\u5B8C\u6210\u56DE\u590D\u3002\u8BF7\u7A0D\u540E\u518D\u8BD5\u6216\u68C0\u67E5\u6A21\u578B\u914D\u989D\u3002" }],
+  ["AGENT_MODEL_RESPONSE_TIMEOUT", { category: "HM-TIMEOUT-MODEL", text: "\u6A21\u578B\u54CD\u5E94\u8D85\u65F6\uFF0C\u672A\u53CA\u65F6\u6536\u5230\u5B8C\u6574\u7B54\u590D\u3002\u8BF7\u5148\u786E\u8BA4\u4EFB\u52A1\u8FDB\u5EA6\uFF0C\u907F\u514D\u91CD\u590D\u6267\u884C\u3002" }],
+  ["AGENT_MODEL_CONNECTION_FAILED", { category: "HM-CONNECT", text: "\u6A21\u578B\u670D\u52A1\u8FDE\u63A5\u5931\u8D25\u6216\u4E2D\u65AD\uFF0C\u8BF7\u68C0\u67E5\u6A21\u578B\u670D\u52A1\u548C\u7F51\u7EDC\u8FDE\u63A5\u3002" }],
+  ["AGENT_HERMES_TIMEOUT", { category: "HM-TIMEOUT-HERMES", text: "Hermes \u6267\u884C\u8D85\u65F6\uFF08\u53EF\u68C0\u67E5\u5BBF\u4E3B\u673A\u65E0\u6D3B\u52A8\u8D85\u65F6\u8BBE\u7F6E\uFF09\u3002\u8BF7\u5148\u68C0\u67E5\u4EFB\u52A1\u548C\u5DF2\u751F\u6210\u7684\u6587\u4EF6\uFF0C\u907F\u514D\u91CD\u590D\u6267\u884C\u3002" }],
+  ["AGENT_PLUGIN_TIMEOUT", { category: "HM-TIMEOUT-PLUGIN", text: "\u63D2\u4EF6\u7B49\u5F85\u8D85\u65F6\uFF0C\u957F\u65F6\u95F4\u672A\u6536\u5230\u65B0\u8FDB\u5C55\u3002\u540E\u53F0\u64CD\u4F5C\u53EF\u80FD\u4ECD\u5728\u8FDB\u884C\uFF0C\u8BF7\u5148\u786E\u8BA4\u4EFB\u52A1\u72B6\u6001\u3002" }],
+  ["AGENT_TASK_TIMEOUT", { category: "HM-TIMEOUT", text: "\u4EFB\u52A1\u8D85\u65F6\uFF0C\u672A\u80FD\u786E\u5B9A\u8D85\u65F6\u73AF\u8282\u3002\u8BF7\u5148\u786E\u8BA4\u4EFB\u52A1\u8FDB\u5EA6\uFF0C\u907F\u514D\u91CD\u590D\u6267\u884C\u3002" }],
   ["AGENT_FILE_GENERATION_FAILED", { category: "HM-FILE", text: "\u6587\u4EF6\u672A\u80FD\u6B63\u5E38\u751F\u6210\uFF0C\u672A\u627E\u5230\u53EF\u7528\u7684\u8F93\u51FA\u6587\u4EF6\u3002" }],
   ["AGENT_FILE_DELIVERY_FAILED", { category: "HM-UPLOAD", text: "\u9644\u4EF6\u56DE\u4F20\u672A\u786E\u8BA4\u6210\u529F\uFF0C\u8BF7\u5148\u68C0\u67E5\u662F\u5426\u5DF2\u6536\u5230\u9644\u4EF6\u3002" }],
   ["AGENT_EMPTY_REPLY", { category: "HM-EMPTY", text: "\u672C\u6B21\u6536\u5230\u7A7A\u56DE\u590D\uFF0C\u6CA1\u6709\u53EF\u5C55\u793A\u7684\u6587\u5B57\u6216\u9644\u4EF6\u3002" }],
@@ -10006,7 +10011,7 @@ function replyFailure(code, { filesPrepared, timedOut, hermesFeedback }) {
     return { text: "\u9644\u4EF6\u672A\u80FD\u5B8C\u6574\u8BFB\u53D6\uFF0C\u8BF7\u68C0\u67E5\u6587\u4EF6\u662F\u5426\u8FC7\u671F\u3001\u5927\u5C0F\u662F\u5426\u8D85\u8FC7\u5355\u6B21100MB\uFF0C\u6216\u66F4\u65B0\u914D\u5957\u670D\u52A1\u540E\u91CD\u65B0\u53D1\u9001\u3002" };
   }
   if (!hermesFeedback) return { text: "\u672C\u6B21\u56DE\u590D\u672A\u5B8C\u6210\uFF0C\u8BF7\u91CD\u65B0\u53D1\u9001\u3002" };
-  const failure = timedOut ? "AGENT_TASK_TIMEOUT" : bridgeFailureCode(code);
+  const failure = timedOut ? "AGENT_PLUGIN_TIMEOUT" : bridgeFailureCode(code);
   const { category, text: text4 } = feedback.get(failure);
   const diagnostic = category + "-" + crypto.randomUUID().slice(0, 8).toUpperCase();
   return { text: text4 + "\n\u8BCA\u65AD\u7801\uFF1A" + diagnostic, diagnostic };
@@ -10024,6 +10029,46 @@ function abortable(value, signal) {
     signal.addEventListener("abort", abort, { once: true });
     Promise.resolve(value).then(resolve5, reject).finally(() => signal.removeEventListener("abort", abort));
   });
+}
+
+// integrations/heming-agent/taskDeadline.mjs
+function createTaskDeadline(timeoutMs, sliding) {
+  const controller2 = new AbortController();
+  const waiting = /* @__PURE__ */ new Map();
+  let timer, closed2 = false;
+  function arm() {
+    if (closed2 || controller2.signal.aborted) return;
+    clearTimeout(timer);
+    const now = performance.now();
+    const resume = Math.max(now, ...waiting.values());
+    timer = setTimeout(
+      () => controller2.abort(new DOMException("Task timed out", "TimeoutError")),
+      Math.ceil(resume - now + timeoutMs)
+    );
+    timer.unref?.();
+  }
+  arm();
+  return {
+    signal: controller2.signal,
+    advance() {
+      if (sliding) arm();
+    },
+    interaction(card) {
+      if (!sliding || closed2) return;
+      const key = card.kind + ":" + card.id;
+      if (card.status === "pending") {
+        const remaining = Date.parse(card.expiresAt) - Date.now();
+        if (!(remaining > 0) || waiting.has(key)) return;
+        waiting.set(key, performance.now() + Math.min(remaining, 864e5));
+      } else if (!waiting.delete(key)) return;
+      arm();
+    },
+    close() {
+      closed2 = true;
+      clearTimeout(timer);
+      waiting.clear();
+    }
+  };
 }
 
 // integrations/heming-agent/interactionDelivery.mjs
@@ -10129,7 +10174,8 @@ function createWorkDelivery({ channel, state, persist }) {
       if (["completed", "failed", "stopped"].includes(old.status)) return;
       if (old.status === "stopping" && update.status && !["stopped", "failed", "completed"].includes(update.status)) return;
       const activity = update.activity ?? old.activity;
-      if (update.status === void 0 && JSON.stringify(activity) === JSON.stringify(old.activity)) return;
+      const advanced = update.status !== void 0 && update.status !== old.status || JSON.stringify(activity) !== JSON.stringify(old.activity);
+      if (update.status === void 0 && !advanced) return;
       await publish(job2.work, {
         ...old,
         status: update.status ?? old.status,
@@ -10138,6 +10184,7 @@ function createWorkDelivery({ channel, state, persist }) {
         taskCommands: (update.taskCommands ?? old.taskCommands)?.filter((name) => name !== "queue" || !state.pausedQueue),
         revision: old.revision + 1
       });
+      return advanced;
     }),
     question: (requestId, value, targetMessageId) => serial(async () => {
       const job2 = active(requestId);
@@ -10662,7 +10709,7 @@ function createFileDelivery({ channel, transport, state, persist, protectedPaths
     });
     return result;
   };
-  async function deliver(entry, signal, prepared) {
+  async function deliver(entry, signal, prepared, onProgress) {
     if (entry.delivered) return entry.messageId;
     if (!entry.attachment) {
       const artifact = prepared || await readArtifact(entry.path, protectedPaths);
@@ -10672,6 +10719,7 @@ function createFileDelivery({ channel, transport, state, persist, protectedPaths
       const type = entry.mimeType || (entry.mediaKind === "video" ? finalVideoMime(entry.fileName, artifact.bytes) : binaryType);
       const file = new File([artifact.bytes], entry.fileName, { type });
       artifact.bytes.fill(0);
+      onProgress?.();
       const stored = await uploadEncryptedAttachmentMultipart({
         baseUrl: transport.origin,
         token: state.session.token,
@@ -10683,6 +10731,7 @@ function createFileDelivery({ channel, transport, state, persist, protectedPaths
         onCheckpoint: (checkpoint) => {
           entry.resume = checkpoint;
           persist();
+          onProgress?.();
         }
       });
       entry.attachment = { id: stored.id, ...stored.metadata, fileName: file.name, mimeType: file.type, durationMs: 0 };
@@ -10719,7 +10768,7 @@ function createFileDelivery({ channel, transport, state, persist, protectedPaths
     return entry.messageId;
   }
   return {
-    send: (input, signal) => serial(async () => {
+    send: (input, signal, options = {}) => serial(async () => {
       if (input.conversationId !== state.session.conversationId) fail3("AGENT_RECIPIENT_MISMATCH");
       if (typeof input.deliveryId !== "string" || !/^[a-zA-Z0-9_-]{16,128}$/.test(input.deliveryId)) fail3("AGENT_FILE_DELIVERY_ID_INVALID");
       if (input.requestId && state.job?.requestMessageId !== input.requestId) fail3("AGENT_TASK_CLOSED");
@@ -10753,7 +10802,7 @@ function createFileDelivery({ channel, transport, state, persist, protectedPaths
       }
       if (entry.inputDigest !== inputDigest) fail3("AGENT_FILE_DELIVERY_MISMATCH");
       try {
-        return await deliver(entry, signal, prepared);
+        return await deliver(entry, signal, prepared, options?.onProgress);
       } catch (error) {
         if (signal?.aborted) {
           entry.recoveryFailed = true;
@@ -11130,6 +11179,7 @@ function createAgentConnector({
   const incoming = receivedDirectory ? createInboundFiles({ directory: receivedDirectory, transport, channel, state, persist }) : null;
   const invitations = invitationRoot ? createHermesInvitationWorker({ transport, state, root: invitationRoot, onStatus }) : null;
   let taskSignal;
+  let activeDeadline;
   let preparingInput = null;
   let activeSync = null;
   let resyncRequested = false;
@@ -11152,9 +11202,11 @@ function createAgentConnector({
     };
     state.job = job2;
     persist();
-    const deadline = AbortSignal.timeout(taskTimeoutMs);
+    const deadline = createTaskDeadline(taskTimeoutMs, hermesFeedback);
+    activeDeadline = deadline;
+    let lastProgress = 0;
     const inputCancel = new AbortController();
-    taskSignal = AbortSignal.any([...signal ? [signal] : [], ...event.nativeTurn ? [event.nativeTurn.controller.signal] : [], deadline, inputCancel.signal]);
+    taskSignal = AbortSignal.any([...signal ? [signal] : [], ...event.nativeTurn ? [event.nativeTurn.controller.signal] : [], deadline.signal, inputCancel.signal]);
     const hasFiles = Boolean(event.data.attachments?.length || event.data.attachment);
     let filesPrepared = !hasFiles;
     try {
@@ -11169,6 +11221,7 @@ function createAgentConnector({
           if (taskInteractions) await work.update(job2.requestMessageId, { status: "working", canStop: true });
           inputFiles = await incoming.prepare(event, taskSignal);
           filesPrepared = true;
+          deadline.advance();
         } finally {
           preparingInput = null;
         }
@@ -11184,8 +11237,19 @@ function createAgentConnector({
         conversationId: state.session.conversationId,
         senderIdentityId: state.session.ownerIdentityId,
         signal: taskSignal,
-        updateTask: (update) => work.update(job2.requestMessageId, update),
-        sendQuestion: (card, target) => work.question(job2.requestMessageId, card, target)
+        progress(sequence) {
+          if (!Number.isSafeInteger(sequence) || sequence <= lastProgress) return;
+          lastProgress = sequence;
+          deadline.advance();
+        },
+        async updateTask(update) {
+          if (await work.update(job2.requestMessageId, update)) deadline.advance();
+        },
+        async sendQuestion(card, target) {
+          const id2 = await work.question(job2.requestMessageId, card, target);
+          deadline.interaction(card);
+          return id2;
+        }
       }), taskSignal);
       let text4 = "";
       let lastPreviewAt = -Infinity;
@@ -11196,8 +11260,10 @@ function createAgentConnector({
           const next = await abortable(iterator.next(), taskSignal);
           if (next.done) break;
           const delta = next.value;
+          const previous = text4;
           text4 = delta?.mode === "snapshot" ? String(delta.text || "") : text4 + String(delta || "");
           if (text4.length > 131072) throw Error("AGENT_REPLY_LIMIT");
+          if (text4 !== previous && text4.trim() && text4.trim() !== previous.trim()) deadline.advance();
           if (streamReplies && !previewPaused && (delta?.urgent === true || Date.now() - lastPreviewAt >= 750)) {
             try {
               await delivery.preview(job2, text4);
@@ -11216,9 +11282,12 @@ function createAgentConnector({
     } catch (error) {
       const code = typeof error?.message === "string" ? error.message : "";
       const stopped = code === "AGENT_TASK_STOPPED" || taskSignal.aborted && taskSignal.reason?.message === "AGENT_TASK_STOPPED";
-      const failure = stopped ? { text: "\u5DF2\u505C\u6B62\u7EE7\u7EED\u5904\u7406\uFF0C\u5DF2\u7ECF\u6267\u884C\u7684\u64CD\u4F5C\u4E0D\u4F1A\u64A4\u9500\u3002" } : replyFailure(code, { filesPrepared, timedOut: deadline.aborted && taskSignal.reason === deadline.reason, hermesFeedback });
+      const failure = stopped ? { text: "\u5DF2\u505C\u6B62\u7EE7\u7EED\u5904\u7406\uFF0C\u5DF2\u7ECF\u6267\u884C\u7684\u64CD\u4F5C\u4E0D\u4F1A\u64A4\u9500\u3002" } : replyFailure(code, { filesPrepared, timedOut: deadline.signal.aborted && taskSignal.reason === deadline.signal.reason, hermesFeedback });
       delivery.prepare(job2, failure.text, stopped ? "stopped" : "failed");
       onStatus("task-failed", failure.diagnostic);
+    } finally {
+      deadline.close();
+      activeDeadline = null;
     }
     await delivery.finish(job2);
     for (const [id2, action] of pendingCommands) if (action.requestMessageId === job2.requestMessageId) pendingCommands.delete(id2);
@@ -11427,8 +11496,25 @@ function createAgentConnector({
       commands
     } }));
   }
-  const sendFile = (input) => files.send(input, input.requestId && taskSignal ? AbortSignal.any([taskSignal, AbortSignal.timeout(3e5)]) : AbortSignal.timeout(3e5));
-  return { start, sync, adoptNativeTurn, cancelNativeTurn, sendText, sendSideReply, sendSlashReply, sendCommandCatalog, finishTaskCommand, sendFile, sendManagedTasks: managedTasks.publish, sendInteraction: interactions.send, session: state.session };
+  async function sendFile(input) {
+    const deadline = input.requestId && input.requestId === state.job?.requestMessageId ? activeDeadline : null;
+    const fresh = !state.fileDeliveries?.[input.deliveryId]?.delivered;
+    if (fresh) deadline?.advance();
+    const id2 = await files.send(
+      input,
+      input.requestId && taskSignal ? AbortSignal.any([taskSignal, AbortSignal.timeout(3e5)]) : AbortSignal.timeout(3e5),
+      { onProgress: fresh && deadline ? () => deadline.advance() : void 0 }
+    );
+    if (fresh) deadline?.advance();
+    return id2;
+  }
+  async function sendInteraction(card, target, signal) {
+    const deadline = card.requestMessageId === state.job?.requestMessageId ? activeDeadline : null;
+    const id2 = await interactions.send(card, target, signal);
+    deadline?.interaction(card);
+    return id2;
+  }
+  return { start, sync, adoptNativeTurn, cancelNativeTurn, sendText, sendSideReply, sendSlashReply, sendCommandCatalog, finishTaskCommand, sendFile, sendManagedTasks: managedTasks.publish, sendInteraction, session: state.session };
 }
 
 // integrations/heming-agent/stdioBridge.mjs
@@ -11503,6 +11589,7 @@ function createStdioBridge({ input = process.stdin, emit: emit2 = (value) => pro
       } else if (event.type === "interaction" && connector) {
         deliverInteraction(event);
       } else if (active && event.requestId === active.id) {
+        if (event.type === "progress" && !active.closed) active.request.progress(event.sequence);
         if (event.type === "cancel-approval-delivery") active.approvals.get(event.interactionId)?.abort();
         if (["complete", "failed", "stopped"].includes(event.type)) cancelApprovals(active);
         if (event.type === "task" || event.type === "question") {

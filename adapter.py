@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import sys
+import time
 import uuid
 from contextvars import ContextVar
 from pathlib import Path
@@ -21,7 +22,7 @@ from .setup import environment_defaults, interactive_setup, is_configured
 from .approval import ApprovalAlreadyPending, ApprovalCards, ApprovalDeliveryClosed
 from .work import WorkCards
 from .managed_tasks import ManagedTasks
-from .member_runtime import settled_failure_code
+from .member_runtime import exception_failure_code, settled_failure_code
 from .task_commands import deliver_side_reply, permitted_commands, side_reply
 from .slash import authorized_command, forward_running_command, forward_slash_confirmation, publish_catalog, send_slash_reply, slash_reply
 
@@ -164,6 +165,7 @@ class HemingAdapter(HemingReplyPresentation, BasePlatformAdapter):
         self._file_deliveries = {}
         self._approvals = ApprovalCards(self)
         self._actions = set()
+        self._observer = None
         self._work = WorkCards(self)
         self._request_event = None
         self._native_slash_ids = {}
@@ -184,6 +186,9 @@ class HemingAdapter(HemingReplyPresentation, BasePlatformAdapter):
             super()._mark_disconnected()
 
     def _clear_request(self):
+        if self._observer:
+            self._observer.cancel()
+            self._observer = None
         self._request, self._parts = None, {}
         self._stream_turn = None
         self._suppressed_parts.clear()
@@ -242,13 +247,14 @@ class HemingAdapter(HemingReplyPresentation, BasePlatformAdapter):
                     self._mark_connected()
                 elif event["type"] == "status" and event.get("status") == "task-failed":
                     code = event.get("diagnostic")
-                    if isinstance(code, str) and re.fullmatch(r"HM-(MODEL|TIMEOUT|FILE|UPLOAD|EMPTY|UNKNOWN)-[0-9A-F]{8}", code):
+                    if isinstance(code, str) and re.fullmatch(r"HM-(MODEL|RATELIMIT|CONNECT|TIMEOUT(?:-MODEL|-HERMES|-PLUGIN)?|FILE|UPLOAD|EMPTY|UNKNOWN)-[0-9A-F]{8}", code):
                         logging.getLogger(__name__).warning("Heming reply failed: %s", code)
                 elif event["type"] == "message":
                     if not self._session or event["conversationId"] != self._session["conversationId"] or str(event["senderIdentityId"]) != str(self._session["ownerIdentityId"]):
                         raise RuntimeError("HEMING_OWNER_MISMATCH")
                     self._clear_request()
                     self._request = event
+                    self._request["startedAt"] = time.time()
                     source = self.build_source(chat_id=event["conversationId"], chat_type="dm",
                         user_id=str(event["senderIdentityId"]), user_name="和鸣用户")
                     attachments = event.get("attachments", [])
@@ -440,7 +446,6 @@ class HemingAdapter(HemingReplyPresentation, BasePlatformAdapter):
         request = self._request
         if not self._session or chat_id != self._session["conversationId"] or not request or request_id != request["requestId"]:
             return
-        activity = request.setdefault("activity", [])
         if len(text) > 32_768:
             return
         # Only outward-facing Hermes Commentary, never reasoning callbacks or tool arguments.
@@ -451,16 +456,20 @@ class HemingAdapter(HemingReplyPresentation, BasePlatformAdapter):
         text = re.sub(r"<(think|analysis|reasoning)\b[^>]*>.*?(?:</\1\s*>|$)", "", text, flags=re.I | re.S)
         _, prose = extract_file_media(text)
         _, prose = extract_file_media(prose, preview=True)
-        changed = False
-        if prose and len(activity) < 3:
+        if prose:
             prose = re.sub(r"(?<![\w:/])/(?:[^/\s`]+/)+[^\s`]+", "[本机路径]", prose)
             summary = redact_for_egress(prose, urls=True).strip()[:360]
-            if summary and summary not in activity:
-                activity.append(summary)
-                changed = True
-        if not changed:
+            self._record_stage(request, summary)
+
+    def _record_stage(self, request, summary):
+        if not summary or self._request is not request:
             return
-        task = asyncio.create_task(self._publish_commentary(request_id, list(activity)))
+        activity = request.setdefault("activity", [])
+        if activity and summary == activity[-1]:
+            return
+        activity.append(summary)
+        del activity[:-3]
+        task = asyncio.create_task(self._publish_commentary(request["requestId"], list(activity)))
         self._actions.add(task)
         task.add_done_callback(self._action_finished)
 
@@ -601,12 +610,7 @@ class HemingAdapter(HemingReplyPresentation, BasePlatformAdapter):
         if code or outcome.value == "success":
             return code
         # 0.23.2 also invokes the hook directly inside its exception handler.
-        cause = sys.exc_info()[1]
-        if isinstance(cause, (TimeoutError, asyncio.TimeoutError)):
-            return "AGENT_TASK_TIMEOUT"
-        if type(cause).__module__.partition(".")[0] in ("openai", "anthropic"):
-            return "AGENT_MODEL_ERROR"
-        return "AGENT_PROVIDER_FAILED"
+        return exception_failure_code(sys.exc_info()[1])
 
     async def on_processing_start(self, event):
         if event.message_id in self._native_slash_ids and not event.get_command():
@@ -624,9 +628,13 @@ class HemingAdapter(HemingReplyPresentation, BasePlatformAdapter):
             if self._session is not session or self._request:
                 await self._write({"type": "cancel-native-turn", "requestId": event.message_id})
                 return
-            self._request = {"requestId": event.message_id, "conversationId": session["conversationId"], "nativeTurn": True}
+            self._request = {"requestId": event.message_id, "conversationId": session["conversationId"],
+                             "nativeTurn": True, "startedAt": time.time()}
             self._request_event = event
         if self._request and event.message_id == self._request["requestId"]:
+            if self._observer is None and getattr(self, "gateway_runner", None):
+                self._observer = asyncio.create_task(self._work.observe(self._request, event))
+                self._observer.add_done_callback(self._action_finished)
             await self._work.status("working", hasattr(self, "cancel_session_processing"),
                                     permitted_commands(self, event))
 

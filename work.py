@@ -1,10 +1,69 @@
 """Exact-task controls using Hermes' normal owner /stop and clarify resolver."""
 import asyncio
 import json
+import re
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from gateway.platforms.event import MessageEvent, MessageType
 from .task_commands import dispatch_task_command
+
+
+# Only fixed labels leave this process. Never relay the activity description,
+# tool name, arguments, thinking tokens or the mere existence of a busy worker.
+_SUBSTANTIVE_PHASES = (
+    (r"starting API call #\d+$", "正在请求模型"),
+    (r"model reading the prompt$", "正在处理输入内容"),
+    (r"local model loading$", "正在加载模型"),
+    (r"receiving stream response$", "正在接收模型响应"),
+    (r"API call #\d+ completed$", "已收到模型响应"),
+    (r"executing (?:tool:|\d+ tools concurrently:)", "正在调用工具"),
+    (r"tool completed:", "工具调用已结束"),
+    (r"tool results posted,", "正在整理工具结果"),
+    (r"(?:stream retry \d+/\d+|API error recovery \(attempt \d+/\d+\)|stale stream detected after \d+s, reconnecting)", "正在重试模型请求"),
+    (r"resumed after the computer slept for \d+s$", "已从休眠恢复"),
+)
+_HEARTBEAT_PHASES = (
+    (r"sequential tool running \(\d+s\):", "正在调用工具"),
+    (r"concurrent tools running \(\d+s,", "正在调用工具"),
+    (r"waiting for (?:provider|stream|non-streaming API|first stream event)", "正在等待模型响应"),
+)
+MAX_HEARTBEAT_EXTENSION_S = 1200
+
+
+def _same_turn(original, current):
+    if current is original:
+        return True
+    # The native admission layer can reconstruct the event. Match the same
+    # identity tuple as the execution receipt plus the precise message revision.
+    if (not current or not original.message_id or getattr(current, "message_id", None) != original.message_id
+            or getattr(current, "edit_revision", None) != getattr(original, "edit_revision", None)):
+        return False
+    return all(getattr(original.source, key) == getattr(current.source, key)
+               for key in ("profile", "platform", "chat_id", "thread_id", "user_id"))
+
+
+def turn_progress(adapter, event):
+    runner = getattr(adapter, "gateway_runner", None)
+    if not runner or not hasattr(runner, "_peek_session_state"):
+        return None
+    state = runner._peek_session_state(adapter._event_session_key(event))
+    if not state or not _same_turn(event, state.turn.running_event()):
+        return None
+    snapshot = getattr(state.turn.agent, "get_activity_summary", None)
+    if not callable(snapshot):
+        return None
+    info = snapshot()
+    stamp = info.get("last_activity_at")
+    desc = info.get("last_activity_description")
+    if isinstance(stamp, (int, float)) and stamp > 0 and isinstance(desc, str):
+        for pattern, label in _SUBSTANTIVE_PHASES:
+            if re.match(pattern, desc):
+                return stamp, label, "progress"
+        for pattern, label in _HEARTBEAT_PHASES:
+            if re.match(pattern, desc):
+                return stamp, label, "heartbeat"
+    return None
 
 
 class WorkCards:
@@ -13,6 +72,38 @@ class WorkCards:
         self.records = {}
         self.stopping = set()
         self.lock = asyncio.Lock()
+
+    async def observe(self, request, event):
+        # A cached session agent can still carry the previous turn's snapshot.
+        started_at = float(request.get("startedAt") or time.time())
+        last_seen = None
+        heartbeat_budget_start = None
+        sequence = 0
+        while self.adapter._request is request:
+            await asyncio.sleep(5)
+            if self.adapter._request is not request:
+                return
+            try:
+                progress = turn_progress(self.adapter, event)
+            except (AttributeError, TypeError, ValueError, RuntimeError):
+                return  # Older runtimes still deliver snapshots and commentary.
+            if not progress:
+                continue
+            stamp, label, kind = progress
+            if stamp < started_at or (last_seen is not None and stamp <= last_seen):
+                continue
+            last_seen = stamp
+            if kind == "progress":
+                heartbeat_budget_start = None
+            else:
+                if heartbeat_budget_start is None:
+                    heartbeat_budget_start = stamp
+                if stamp - heartbeat_budget_start > MAX_HEARTBEAT_EXTENSION_S:
+                    continue
+            sequence += 1
+            await self.adapter._write({"type": "progress", "requestId": event.message_id, "sequence": sequence})
+            if self.adapter._request is request:
+                self.adapter._record_stage(request, label)
 
     async def status(self, status, can_stop=False, task_commands=None):
         request = self.adapter._request
@@ -34,8 +125,7 @@ class WorkCards:
             multi = bool(entry.multi_select)
         timeout_fn = getattr(cg, "get_clarify_timeout", lambda: 300)
         timeout = float(timeout_fn())
-        # The connector itself bounds a task to ten minutes; never offer an
-        # indefinitely actionable card after the actual task deadline.
+        # The question retains its own bounded lifetime, independent of progress.
         timeout = min(600, timeout) if timeout > 0 else 600
         card = {"version": 1, "kind": "question", "id": str(clarify_id),
             "requestMessageId": a._request["requestId"], "ownerIdentityId": str(a._session["ownerIdentityId"]),
